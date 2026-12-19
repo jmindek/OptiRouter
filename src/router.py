@@ -195,6 +195,8 @@ def _describe_model(m: ModelInfo) -> str:
         served.append(f"{m.throughput_p50:.0f} tok/s")
     if m.uptime_pct is not None:
         served.append(f"{m.uptime_pct:.0f}% uptime")
+    if m.request_count > 0:
+        served.append(f"{m.request_count} reqs/30m")
     if served:
         facts.append(", ".join(served))
 
@@ -452,6 +454,16 @@ def pick_by_feature(models: list[ModelInfo], feature: str) -> ModelInfo:
                 m.composite_score,
                 -m.effective_cost,
                 -m.discount_pct,
+            ),
+        )
+    if feature in ("traffic_volume", "request_count", "popularity"):
+        return max(
+            models,
+            key=lambda m: (
+                m.request_count,
+                m.uptime_pct or 0.0,
+                m.discount_pct,
+                -m.effective_cost,
             ),
         )
     if feature in ("coding_index", "intelligence_index", "agentic_index"):

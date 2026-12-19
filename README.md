@@ -26,7 +26,7 @@ docker compose up --build
 | `ROUTER_OMLX_BASE` | `http://127.0.0.1:8000` | Local oMLX decision model base URL (used when ROUTER_MODE=local or no API key) |
 | `ROUTER_MIN_DISCOUNT` | `0.25` | Minimum discount threshold (0.0–1.0) |
 | `ROUTER_MIN_CONFIDENCE` | `0.30` | Minimum decision-model confidence to accept a pick; below it the router picks by `ROUTER_LOW_CONFIDENCE_CHOICE` |
-| `ROUTER_LOW_CONFIDENCE_CHOICE` | `discount` | Feature used to pick the best candidate when confidence < `ROUTER_MIN_CONFIDENCE`: `discount`, `cost`, `latency`, `throughput`, `uptime`, `context_window`, `reasoning`, `composite_score`, `coding_index`, `intelligence_index`, `agentic_index` |
+| `ROUTER_LOW_CONFIDENCE_CHOICE` | `discount` | Feature used to pick the best candidate when confidence < `ROUTER_MIN_CONFIDENCE`: `discount`, `cost`, `latency`, `throughput`, `uptime`, `traffic_volume`, `context_window`, `reasoning`, `composite_score`, `coding_index`, `intelligence_index`, `agentic_index` |
 | `ROUTER_PREFERENCE` | `cost` | Tie-breaker passed to the decision model: `cost`, `quality`, or `none` |
 | `ROUTER_FALLBACK_MODE` | `static` | `static` = auto-fallback to `ROUTER_STATIC_FALLBACK`; `halt` = return 503 |
 | `ROUTER_STATIC_FALLBACK` | `openrouter/deepseek/deepseek-v3.1` | Fallback model when routing fails |
@@ -172,6 +172,7 @@ Live testing against the real discounted pool informed the defaults.
   - `latency` (p50 ms)
   - `throughput` (p50 tok/s)
   - `uptime` (%)
+  - `traffic_volume` / `request_count` / `popularity` (endpoint request count over the last 30m)
   - `context_window` (token context capacity)
   - `reasoning` (native reasoning/thinking model support)
   - `composite_score` / `model_tier` (benchmark average with heuristic model tier fallback)
