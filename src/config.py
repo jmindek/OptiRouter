@@ -54,6 +54,9 @@ class Settings(BaseSettings):
         "reasoning",
         "composite_score",
         "model_tier",
+        "traffic_volume",
+        "request_count",
+        "popularity",
     ] = Field(default="discount", validation_alias="ROUTER_LOW_CONFIDENCE_CHOICE")
 
     # Routing preference handed to the decision model as a tie-breaker.
@@ -106,6 +109,7 @@ class Settings(BaseSettings):
             "context_window": 0.0,
             "reasoning": 0.0,
             "composite_score": 0.0,
+            "traffic_volume": 0.0,
         },
         validation_alias="ROUTER_WEIGHTS",
     )

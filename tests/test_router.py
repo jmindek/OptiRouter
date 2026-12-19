@@ -218,6 +218,22 @@ class TestDescribeModel(unittest.TestCase):
         self.assertIn("reasoning", hint)
         self.assertIn("80% off", hint)
         self.assertIn("$1.00/Mtok in", hint)  # effective price tie-breaker
+        self.assertNotIn("reqs/30m", hint)
+
+    def test_includes_request_count_when_positive(self):
+        m = ModelInfo(
+            id="vendor/busy",
+            discount_pct=50.0,
+            provider="vendor",
+            input_price=0.000001,
+            output_price=0.000002,
+            context_length=131072,
+            endpoint_name="ProviderA",
+            uptime_pct=100.0,
+            request_count=12500,
+        )
+        hint = _describe_model(m)
+        self.assertIn("12500 reqs/30m", hint)
 
     def test_minimal_model(self):
         m = ModelInfo(
@@ -587,6 +603,39 @@ class TestPickByFeature(unittest.TestCase):
         self.assertEqual(
             pick_by_feature(self.pool, "model_tier").id, "fastest-and-smartest"
         )
+
+    def test_pick_by_traffic_volume(self):
+        from src.config import Settings
+        from src.router import pick_by_feature
+
+        pool_with_traffic = [
+            ModelInfo(
+                id="low-traffic",
+                discount_pct=70.0,
+                provider="p",
+                input_price=0.001,
+                output_price=0.001,
+                context_length=131072,
+                uptime_pct=100.0,
+                request_count=150,
+            ),
+            ModelInfo(
+                id="high-traffic",
+                discount_pct=40.0,
+                provider="p",
+                input_price=0.001,
+                output_price=0.001,
+                context_length=131072,
+                uptime_pct=100.0,
+                request_count=45000,
+            ),
+        ]
+        for feat in ("traffic_volume", "request_count", "popularity"):
+            self.assertEqual(
+                pick_by_feature(pool_with_traffic, feat).id, "high-traffic"
+            )
+            s = Settings(ROUTER_LOW_CONFIDENCE_CHOICE=feat)  # type: ignore[call-arg]
+            self.assertEqual(s.low_confidence_choice, feat)
 
     def test_composite_score_heuristic_fallback(self):
         m_frontier = ModelInfo(
