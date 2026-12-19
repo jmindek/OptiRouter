@@ -18,13 +18,52 @@ class Settings(BaseSettings):
         default="https://openrouter.ai/api/v1", validation_alias="ROUTER_INVENTORY_URL"
     )
 
-    # Routing mode: cloud, local, auto
+    # Routing mode: cloud, local, auto (legacy; prefer ROUTER_DECISION_MODEL_PROVIDER)
     mode: str = Field(default="auto", validation_alias="ROUTER_MODE")
 
-    # Local oMLX fallback
+    # Decision model provider: openrouter, ollama, vllm, omlx, openai_compat, systemone
+    decision_model_provider: Literal[
+        "openrouter",
+        "ollama",
+        "vllm",
+        "omlx",
+        "openai_compat",
+        "systemone",
+    ] = Field(default="openrouter", validation_alias="ROUTER_DECISION_MODEL_PROVIDER")
+
+    @field_validator("decision_model_provider", mode="before")
+    @classmethod
+    def _normalize_provider(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+    # Local oMLX decision model config (OpenAI-compatible /v1/chat/completions)
     omlx_base: str = Field(
         default="http://127.0.0.1:8000", validation_alias="ROUTER_OMLX_BASE"
     )
+    omlx_model: str = Field(default="", validation_alias="ROUTER_OMLX_MODEL")
+
+    # Ollama decision model config
+    ollama_base: str = Field(
+        default="http://127.0.0.1:11434", validation_alias="ROUTER_OLLAMA_BASE"
+    )
+    ollama_model: str = Field(default="", validation_alias="ROUTER_OLLAMA_MODEL")
+
+    # vLLM decision model config
+    vllm_base: str = Field(
+        default="http://127.0.0.1:8000", validation_alias="ROUTER_VLLM_BASE"
+    )
+    vllm_model: str = Field(default="", validation_alias="ROUTER_VLLM_MODEL")
+    vllm_autostart: bool = Field(
+        default=False, validation_alias="ROUTER_VLLM_AUTOSTART"
+    )
+
+    # SystemOne (/v1/systemone) decision model config
+    systemone_base: str = Field(
+        default="http://127.0.0.1:8000", validation_alias="ROUTER_SYSTEMONE_BASE"
+    )
+    systemone_model: str = Field(default="", validation_alias="ROUTER_SYSTEMONE_MODEL")
 
     # Discount threshold (0.0-1.0)
     min_discount: float = Field(default=0.25, validation_alias="ROUTER_MIN_DISCOUNT")
