@@ -1,6 +1,11 @@
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.decision_providers import (
+    ProviderAuthError,
+    ProviderHTTPError,
+    ProviderParseError,
+)
 from src.models import ChatMessage, ModelInfo
 from src.router import (
     Requirements,
@@ -35,21 +40,16 @@ MODELS = [
 ]
 
 
-def _response(body: dict, status: int = 200) -> MagicMock:
-    resp = MagicMock()
-    resp.status_code = status
-    resp.json.return_value = body
-    resp.text = str(body)
-    return resp
+def _patch_provider(mock_provider):
+    """Patch get_provider in src.router to return a mock provider."""
+    return patch("src.router.get_provider", return_value=mock_provider)
 
 
-def _patched_client(resp):
-    """Patch httpx.AsyncClient so .post(*) returns `resp`."""
-    mock_client = AsyncMock()
-    mock_client.post = AsyncMock(return_value=resp)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=False)
-    return patch("src.router.httpx.AsyncClient", return_value=mock_client), mock_client
+def _mock_provider(return_value=None, side_effect=None, name: str = "openrouter"):
+    provider = MagicMock()
+    provider.name = name
+    provider.call = AsyncMock(return_value=return_value, side_effect=side_effect)
+    return provider
 
 
 CLOUD_SETTINGS = {
@@ -57,6 +57,7 @@ CLOUD_SETTINGS = {
     "api_base": "https://openrouter.ai/api/v1",
     "api_key": "sk-test",
     "mode": "cloud",
+    "decision_model_provider": "openrouter",
     "min_confidence": 0.30,
     "preference": "cost",
     "min_context_length": 131072,
@@ -346,10 +347,8 @@ class TestClassifyRequest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d.reason, "no_models")
 
     async def test_no_api_key(self):
-        with patch("src.router.settings") as m:
-            m.mode = "auto"
-            m.api_key = ""
-            m.omlx_base = "http://localhost:8000"
+        provider = _mock_provider(side_effect=ProviderAuthError("No API key"))
+        with _patch_provider(provider), _patch_settings():
             d = await classify_request([ChatMessage(role="user", content="hi")], MODELS)
         self.assertIsNone(d.model_id)
         self.assertEqual(d.reason, "no_api_key")
@@ -366,8 +365,8 @@ class TestClassifyRequest(unittest.IsolatedAsyncioTestCase):
                 }
             },
         }
-        ctx, mock_client = _patched_client(_response(body))
-        with ctx, _patch_settings():
+        provider = _mock_provider(return_value=body)
+        with _patch_provider(provider), _patch_settings():
             d = await classify_request(
                 [ChatMessage(role="user", content="summarize this")], MODELS
             )
@@ -375,10 +374,8 @@ class TestClassifyRequest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(d.model_id, "google/gemini-2.0-flash")
         self.assertEqual(d.reason, "ok")
 
-        # Verify URL and payload shape.
-        args, kwargs = mock_client.post.call_args
-        self.assertEqual(args[0], "https://openrouter.ai/api/alpha/decisions")
-        payload = kwargs["json"]
+        # Verify payload shape passed to the provider.
+        payload = provider.call.call_args[0][0]
         self.assertEqual(payload["model"], "typesafe/jev-1.13")
         self.assertNotIn("request", payload["state"])  # transcript not sent
         self.assertNotIn("task", payload["state"])  # no keyword tag
@@ -406,29 +403,24 @@ class TestClassifyRequest(unittest.IsolatedAsyncioTestCase):
                 }
             }
         }
-        ctx, mock_client = _patched_client(_response(body))
-        with ctx, _patch_settings() as m:
+        provider = _mock_provider(return_value=body)
+        with _patch_provider(provider), _patch_settings() as m:
             m.preference = "none"
             await classify_request([ChatMessage(role="user", content="hi")], MODELS)
-        _, kwargs = mock_client.post.call_args
-        self.assertNotIn(
-            "Tie-breaker", kwargs["json"]["questions"]["target"]["instructions"]
-        )
-        self.assertEqual(kwargs["json"]["state"]["preference"], "none")
+        payload = provider.call.call_args[0][0]
+        self.assertNotIn("Tie-breaker", payload["questions"]["target"]["instructions"])
+        self.assertEqual(payload["state"]["preference"], "none")
 
     async def test_http_error(self):
-        ctx, _ = _patched_client(_response({"error": "boom"}, status=400))
-        with ctx, _patch_settings():
+        provider = _mock_provider(side_effect=ProviderHTTPError("HTTP 400: boom"))
+        with _patch_provider(provider), _patch_settings():
             d = await classify_request([ChatMessage(role="user", content="hi")], MODELS)
         self.assertIsNone(d.model_id)
         self.assertEqual(d.reason, "http_error")
 
     async def test_invalid_json(self):
-        resp = MagicMock()
-        resp.status_code = 200
-        resp.json.side_effect = ValueError("not json")
-        ctx, _ = _patched_client(resp)
-        with ctx, _patch_settings():
+        provider = _mock_provider(side_effect=ProviderParseError("not json"))
+        with _patch_provider(provider), _patch_settings():
             d = await classify_request([ChatMessage(role="user", content="hi")], MODELS)
         self.assertIsNone(d.model_id)
         self.assertEqual(d.reason, "parse_error")

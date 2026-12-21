@@ -22,8 +22,17 @@ docker compose up --build
 | `ROUTER_API_KEY` | | API key for the decision model |
 | `ROUTER_API_BASE` | `https://openrouter.ai/api/v1` | API base URL for the decision model |
 | `ROUTER_INVENTORY_URL` | `https://openrouter.ai/api/v1` | OpenRouter API URL for fetching discounted models |
-| `ROUTER_MODE` | `auto` | Routing mode: cloud, local, auto |
-| `ROUTER_OMLX_BASE` | `http://127.0.0.1:8000` | Local oMLX decision model base URL (used when ROUTER_MODE=local or no API key) |
+| `ROUTER_MODE` | `auto` | Legacy routing mode (`cloud`, `local`, `auto`); prefer `ROUTER_DECISION_MODEL_PROVIDER` |
+| `ROUTER_DECISION_MODEL_PROVIDER` | `openrouter` | Decision model backend: `openrouter`, `ollama`, `vllm`, `omlx`, `openai_compat`, or `systemone` |
+| `ROUTER_OMLX_BASE` | `http://127.0.0.1:8000` | Local oMLX server base URL |
+| `ROUTER_OMLX_MODEL` | | oMLX decision model ID (defaults to `ROUTER_MODEL`) |
+| `ROUTER_OLLAMA_BASE` | `http://127.0.0.1:11434` | Local Ollama server base URL |
+| `ROUTER_OLLAMA_MODEL` | | Ollama decision model ID (defaults to `ROUTER_MODEL`) |
+| `ROUTER_VLLM_BASE` | `http://127.0.0.1:8000` | Local vLLM server base URL |
+| `ROUTER_VLLM_MODEL` | | vLLM decision model ID (defaults to `ROUTER_MODEL`) |
+| `ROUTER_VLLM_AUTOSTART` | `false` | Launch and stop a local vLLM server automatically in app lifespan when unreachable |
+| `ROUTER_SYSTEMONE_BASE` | `http://127.0.0.1:8000` | Local SystemOne (`/v1/systemone`) server base URL |
+| `ROUTER_SYSTEMONE_MODEL` | | SystemOne decision model ID (defaults to `ROUTER_MODEL`) |
 | `ROUTER_MIN_DISCOUNT` | `0.25` | Minimum discount threshold (0.0–1.0) |
 | `ROUTER_MIN_CONFIDENCE` | `0.30` | Minimum decision-model confidence to accept a pick; below it the router picks by `ROUTER_LOW_CONFIDENCE_CHOICE` |
 | `ROUTER_LOW_CONFIDENCE_CHOICE` | `discount` | Feature used to pick the best candidate when confidence < `ROUTER_MIN_CONFIDENCE`: `discount`, `cost`, `latency`, `throughput`, `uptime`, `traffic_volume`, `context_window`, `reasoning`, `composite_score`, `coding_index`, `intelligence_index`, `agentic_index` |
@@ -46,7 +55,64 @@ docker compose up --build
 
 ## Local Decision Models
 
-You can host your own decision model locally instead of using OpenRouter. Set `ROUTER_MODE=local` and the router will call your local oMLX server at `ROUTER_OMLX_BASE`. The router supports any provider that speaks the OpenRouter Decisions API or the TypeSafe System One protocol.
+You can run the decision model locally using open-weight models instead of relying on a hosted API. Set `ROUTER_DECISION_MODEL_PROVIDER` to choose a backend:
+
+| Provider | Endpoint | Notes |
+|---|---|---|
+| `openrouter` | `POST /api/alpha/decisions` | Hosted via OpenRouter (default); native calibrated confidence |
+| `ollama` | `POST /api/chat` | Local Ollama server using JSON output |
+| `vllm` | `POST /v1/chat/completions` | Local vLLM server (optional managed startup via `ROUTER_VLLM_AUTOSTART=true`) |
+| `omlx` | `POST /v1/chat/completions` | Local oMLX server on Apple Silicon (also used automatically if legacy `ROUTER_MODE=local` is set) |
+| `openai_compat` | `POST /v1/chat/completions` | Any OpenAI-compatible local/custom server (LM Studio, llama.cpp, MLX-LM) using `ROUTER_API_BASE` |
+| `systemone` | `POST /v1/systemone` | Local TypeSafe System One server; returns native calibrated confidence and probabilities |
+
+### Quick setup examples
+
+**Ollama**
+```bash
+ollama pull qwen3:8b
+```
+```dotenv
+ROUTER_DECISION_MODEL_PROVIDER=ollama
+ROUTER_OLLAMA_BASE=http://127.0.0.1:11434
+ROUTER_OLLAMA_MODEL=qwen3:8b
+```
+
+**vLLM**
+```dotenv
+ROUTER_DECISION_MODEL_PROVIDER=vllm
+ROUTER_VLLM_BASE=http://127.0.0.1:8000
+ROUTER_VLLM_MODEL=Qwen/Qwen3-8B
+# Optional: let OptiRouter start/stop the vLLM process if not already running
+ROUTER_VLLM_AUTOSTART=false
+```
+
+**oMLX (Apple Silicon)**
+```dotenv
+ROUTER_DECISION_MODEL_PROVIDER=omlx
+ROUTER_OMLX_BASE=http://127.0.0.1:8000
+ROUTER_OMLX_MODEL=mlx-community/Qwen3-4B
+```
+
+**Generic OpenAI-compatible server (LM Studio, llama.cpp, etc.)**
+```dotenv
+ROUTER_DECISION_MODEL_PROVIDER=openai_compat
+ROUTER_API_BASE=http://127.0.0.1:1234/v1
+ROUTER_MODEL=qwen3-8b
+```
+
+**SystemOne (`/v1/systemone`)**
+```dotenv
+ROUTER_DECISION_MODEL_PROVIDER=systemone
+ROUTER_SYSTEMONE_BASE=http://127.0.0.1:8000
+ROUTER_SYSTEMONE_MODEL=typesafe/jev-1.13
+```
+
+Chat-based local providers (`ollama`, `vllm`, `omlx`, `openai_compat`) ask the model for a JSON response (`{"choice": "<model_id>"}`) and return a fixed confidence of `0.5` (above the default `ROUTER_MIN_CONFIDENCE=0.30`). Verify your configured provider with:
+
+```bash
+uv run python scripts/probe_decisions.py
+```
 
 ## Model Handoff
 
@@ -139,7 +205,7 @@ Client → /v1/chat/completions → classify_request() → select discounted mod
 
 - **Inventory**: Fetches discounted models from OpenRouter `/models` and `/models/{id}/endpoints` endpoints concurrently (semaphore 10). Discount data is per-endpoint — the router scans all endpoints per model and picks the best trustworthy one. Cached to `data/models.json`. Refreshed on cron schedule.
 - **Router**: Derives hard requirements from the transcript (image, tools, context), filters the candidate pool, and sends the full eligible set to the decision model with user-configured feature weights. No shortlist, no ranking bias — the decision model sees all candidates and weighs them according to the configured weights.
-- **Decision model**: Called via OpenRouter Decisions API (`POST /api/alpha/decisions`). The decision model is pluggable — Jev today, local open-weight models later. Returns a typed answer with a calibrated `confidence`.
+- **Decision model**: Abstracted behind `src/decision_providers.py`. Supports OpenRouter Decisions API (`openrouter`, default), local chat servers (`ollama`, `vllm`, `omlx`, `openai_compat`), and local SystemOne servers (`systemone`). Returns a typed answer with confidence.
 - **Forwarding**: Proxies to OpenRouter with streaming support and rate limiting.
 - **Rate Limiter**: Reactive — tracks 429 responses and backs off per-model.
 

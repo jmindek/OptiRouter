@@ -116,8 +116,8 @@ No Playwright: the discount sweep replaced the browser scraper (`src/scraper.py`
 ## Current State
 
 ### Tests
-- **102 tests, all passing.** `uv run pytest`.
-- Coverage: router (requirements, filtering, decision parsing, feature fallback), inventory sweep (non-chat filtering, cache fallback), cache save/load, model validation, rate limiter, handoff modes, P0 regressions, Langfuse exporter.
+- **132 tests, all passing.** `uv run pytest`.
+- Coverage: decision providers (OpenRouter, Ollama, vLLM, oMLX, OpenAI-compatible, SystemOne, choice extraction, local server lifecycle), router (requirements, filtering, decision parsing, feature fallback), inventory sweep (non-chat filtering, cache fallback), cache save/load, model validation, rate limiter, handoff modes, P0 regressions, Langfuse exporter.
 - `uv run pyright src/` reports 0 errors.
 
 ### Git History & Status
@@ -171,7 +171,7 @@ No Playwright: the discount sweep replaced the browser scraper (`src/scraper.py`
 ## Active Requirements for Next Iteration
 
 ### Medium Priority
-1. **Decision model pluggability** — the decision model is now pluggable via config; local open-weight models are the next step.
+1. **Multi-provider inventory & forwarding** — add Requesty and unify multiple inference providers into one pool (see `ROADMAP.md`).
 
 ---
 

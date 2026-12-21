@@ -20,11 +20,15 @@ from dataclasses import dataclass
 import httpx
 
 from src.config import settings
+from src.decision_providers import (
+    ProviderAuthError,
+    ProviderHTTPError,
+    ProviderParseError,
+    get_provider,
+)
 from src.models import ModelInfo
 
 logger = logging.getLogger(__name__)
-
-DECISIONS_PATH = "/api/alpha/decisions"
 
 # Keep the candidate pool small. Measured on the real discounted pool: with
 # 21 near-identical text models confidence collapses to ~0.10, but with 5
@@ -260,30 +264,14 @@ def _render_content(content) -> str:
     return str(content) if content is not None else ""
 
 
-async def classify_request(messages: list, models: list[ModelInfo]) -> RoutingDecision:
-    """Ask the decision model which discounted model should serve this request.
-
-    The prompt transcript is not sent: hard requirements derived from it
-    (image/tools/context) are applied by _filter_candidates, and the user's
-    weights define the optimization objective. The decision model sees only
-    the eligible candidates and their facts.
-
-    Returns a :class:`RoutingDecision`. ``model_id`` is ``None`` unless the
-    decision model picked a known candidate with confidence at or above
-    ``ROUTER_MIN_CONFIDENCE``.
-    """
+def build_decision_payload(messages: list, models: list[ModelInfo]) -> dict | None:
+    """Build the Decisions API payload for the filtered candidate pool."""
     if not models:
-        logger.warning("No models available for routing")
-        return RoutingDecision(None, 0.0, "no_models")
-
-    api_base, api_key = _get_router_api()
-    if not api_key:
-        logger.error("No router API key configured")
-        return RoutingDecision(None, 0.0, "no_api_key")
+        return None
 
     criteria = _build_criteria(models)
     if not criteria:
-        return RoutingDecision(None, 0.0, "no_models")
+        return None
 
     req = _request_requirements(messages, estimated_tokens=_estimate_tokens(messages))
     filtered = _filter_candidates(models, req)
@@ -295,7 +283,7 @@ async def classify_request(messages: list, models: list[ModelInfo]) -> RoutingDe
         )
         criteria = _build_criteria(filtered)
     if not criteria:
-        return RoutingDecision(None, 0.0, "no_models")
+        return None
 
     preference = _PREFERENCE_TEXT.get(settings.preference, "")
     weights_guidance = _format_weights_instruction(settings.weights)
@@ -311,7 +299,7 @@ async def classify_request(messages: list, models: list[ModelInfo]) -> RoutingDe
         instructions += f" Tie-breaker: {preference}."
     instructions += " Answer with one of the supplied options."
 
-    payload = {
+    return {
         "model": settings.model,
         "state": {
             "preference": preference or "none",
@@ -326,30 +314,40 @@ async def classify_request(messages: list, models: list[ModelInfo]) -> RoutingDe
         },
     }
 
-    endpoint = f"{_decisions_base(api_base)}{DECISIONS_PATH}"
+
+async def classify_request(messages: list, models: list[ModelInfo]) -> RoutingDecision:
+    """Ask the decision model which discounted model should serve this request.
+
+    The prompt transcript is not sent: hard requirements derived from it
+    (image/tools/context) are applied by _filter_candidates, and the user's
+    weights define the optimization objective. The decision model sees only
+    the eligible candidates and their facts.
+
+    Returns a :class:`RoutingDecision`. ``model_id`` is ``None`` unless the
+    decision model picked a known candidate with confidence at or above
+    ``ROUTER_MIN_CONFIDENCE``.
+    """
+    payload = build_decision_payload(messages, models)
+    if payload is None:
+        logger.warning("No models available for routing")
+        return RoutingDecision(None, 0.0, "no_models")
+
     try:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-    except httpx.HTTPError as e:
+        provider = get_provider()
+        logger.info(f"Using decision model provider: {provider.name}")
+        data = await provider.call(payload)
+    except ProviderAuthError as e:
+        logger.error(f"Decision model auth error: {e}")
+        return RoutingDecision(None, 0.0, "no_api_key")
+    except ProviderParseError as e:
+        logger.error(f"Decision model parse error: {e}")
+        return RoutingDecision(None, 0.0, "parse_error")
+    except (ProviderHTTPError, httpx.HTTPError) as e:
         logger.error(f"Decision model request failed: {e}")
         return RoutingDecision(None, 0.0, "http_error")
-
-    if resp.status_code != 200:
-        logger.error(f"Decision model failed: {resp.status_code} {resp.text}")
+    except Exception as e:
+        logger.error(f"Decision model request failed: {e}")
         return RoutingDecision(None, 0.0, "http_error")
-
-    try:
-        data = resp.json()
-    except ValueError as e:
-        logger.error(f"Decision model returned invalid JSON: {e}")
-        return RoutingDecision(None, 0.0, "parse_error")
 
     return _parse_decision(data)
 
@@ -477,24 +475,3 @@ def pick_by_feature(models: list[ModelInfo], feature: str) -> ModelInfo:
         )
     # Default: "discount"
     return max(models, key=lambda m: (m.discount_pct, -m.effective_cost))
-
-
-def _decisions_base(api_base: str) -> str:
-    """Normalize the API base to the OpenRouter host root.
-
-    ROUTER_API_BASE defaults to ``https://openrouter.ai/api/v1`` but the
-    Decisions API lives at ``https://openrouter.ai/api/alpha/decisions``.
-    """
-    return api_base.rstrip("/").removesuffix("/api/v1")
-
-
-def _get_router_api() -> tuple[str, str]:
-    """Get decision-model API base and key based on mode."""
-    if settings.mode == "local":
-        return settings.omlx_base, ""
-    elif settings.mode == "cloud":
-        return settings.api_base, settings.api_key
-    else:
-        if settings.api_key:
-            return settings.api_base, settings.api_key
-        return settings.omlx_base, ""
