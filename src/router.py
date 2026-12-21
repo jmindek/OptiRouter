@@ -57,7 +57,7 @@ class RoutingDecision:
 
 
 def _format_weights_instruction(weights: dict[str, float]) -> str:
-    """Format user evaluation weights into clear decision guidelines for Jev."""
+    """Format user evaluation weights into clear guidelines for the decision model."""
     active = {k: v for k, v in weights.items() if v > 0.0}
     if not active:
         return ""
@@ -199,6 +199,8 @@ def _describe_model(m: ModelInfo) -> str:
         served.append(f"{m.throughput_p50:.0f} tok/s")
     if m.uptime_pct is not None:
         served.append(f"{m.uptime_pct:.0f}% uptime")
+    if m.request_count > 0:
+        served.append(f"{m.request_count} reqs/30m")
     if served:
         facts.append(", ".join(served))
 
@@ -378,10 +380,12 @@ def _parse_decision(data: dict) -> RoutingDecision:
         )
         return RoutingDecision(None, confidence, "low_confidence")
 
-    # The resolved version is reported back in ``model``; log it for attribution.
-    resolved = data.get("model")
+    # The resolved decision-model version is reported back in ``model``; log it
+    # for diagnostics only (attribution should use ``choice``, the serving model).
+    decision_model = data.get("model")
     logger.info(
-        f"Decision model selected: {choice} (confidence {confidence:.2f}, resolved {resolved})"
+        f"Decision model selected: {choice} "
+        f"(confidence {confidence:.2f}, decision_model {decision_model})"
     )
     return RoutingDecision(choice, confidence, "ok")
 
@@ -448,6 +452,16 @@ def pick_by_feature(models: list[ModelInfo], feature: str) -> ModelInfo:
                 m.composite_score,
                 -m.effective_cost,
                 -m.discount_pct,
+            ),
+        )
+    if feature in ("traffic_volume", "request_count", "popularity"):
+        return max(
+            models,
+            key=lambda m: (
+                m.request_count,
+                m.uptime_pct or 0.0,
+                m.discount_pct,
+                -m.effective_cost,
             ),
         )
     if feature in ("coding_index", "intelligence_index", "agentic_index"):

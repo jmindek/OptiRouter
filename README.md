@@ -35,7 +35,7 @@ docker compose up --build
 | `ROUTER_SYSTEMONE_MODEL` | | SystemOne decision model ID (defaults to `ROUTER_MODEL`) |
 | `ROUTER_MIN_DISCOUNT` | `0.25` | Minimum discount threshold (0.0–1.0) |
 | `ROUTER_MIN_CONFIDENCE` | `0.30` | Minimum decision-model confidence to accept a pick; below it the router picks by `ROUTER_LOW_CONFIDENCE_CHOICE` |
-| `ROUTER_LOW_CONFIDENCE_CHOICE` | `discount` | Feature used to pick the best candidate when confidence < `ROUTER_MIN_CONFIDENCE`: `discount`, `cost`, `latency`, `throughput`, `uptime`, `context_window`, `reasoning`, `composite_score`, `coding_index`, `intelligence_index`, `agentic_index` |
+| `ROUTER_LOW_CONFIDENCE_CHOICE` | `discount` | Feature used to pick the best candidate when confidence < `ROUTER_MIN_CONFIDENCE`: `discount`, `cost`, `latency`, `throughput`, `uptime`, `traffic_volume`, `context_window`, `reasoning`, `composite_score`, `coding_index`, `intelligence_index`, `agentic_index` |
 | `ROUTER_PREFERENCE` | `cost` | Tie-breaker passed to the decision model: `cost`, `quality`, or `none` |
 | `ROUTER_FALLBACK_MODE` | `static` | `static` = auto-fallback to `ROUTER_STATIC_FALLBACK`; `halt` = return 503 |
 | `ROUTER_STATIC_FALLBACK` | `openrouter/deepseek/deepseek-v3.1` | Fallback model when routing fails |
@@ -238,6 +238,7 @@ Live testing against the real discounted pool informed the defaults.
   - `latency` (p50 ms)
   - `throughput` (p50 tok/s)
   - `uptime` (%)
+  - `traffic_volume` / `request_count` / `popularity` (endpoint request count over the last 30m)
   - `context_window` (token context capacity)
   - `reasoning` (native reasoning/thinking model support)
   - `composite_score` / `model_tier` (benchmark average with heuristic model tier fallback)
@@ -279,6 +280,10 @@ Two things worth knowing from the live response:
 - `confidence` is not the top probability. For `answers.target`, `probabilities`
   is the spread over all options and `confidence` summarises that whole
   distribution. The router gates on `confidence`, not on the largest probability.
-- The response `model` reports the resolved version (e.g.
-  `typesafe/jev-1.13-20260917`), not the alias you sent. Use it for attribution.
+- The Decisions API response `model` reports the resolved decision-model version
+  (e.g. `typesafe/jev-1.13-20260917`), not the alias you sent. Use it for routing
+  diagnostics only — for attribution (including commit and PR `Co-authored-by`
+  labels), reference the **chosen serving model** returned by
+  `/v1/chat/completions` (e.g. `z-ai/glm-5.3-flash`), not the pluggable decision
+  model.
 
