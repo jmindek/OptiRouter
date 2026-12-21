@@ -214,6 +214,10 @@ Two things worth knowing from the live response:
 - `confidence` is not the top probability. For `answers.target`, `probabilities`
   is the spread over all options and `confidence` summarises that whole
   distribution. The router gates on `confidence`, not on the largest probability.
-- The response `model` reports the resolved version (e.g.
-  `typesafe/jev-1.13-20260917`), not the alias you sent. Use it for attribution.
+- The Decisions API response `model` reports the resolved decision-model version
+  (e.g. `typesafe/jev-1.13-20260917`), not the alias you sent. Use it for routing
+  diagnostics only — for attribution (including commit and PR `Co-authored-by`
+  labels), reference the **chosen serving model** returned by
+  `/v1/chat/completions` (e.g. `z-ai/glm-5.3-flash`), not the pluggable decision
+  model.
 

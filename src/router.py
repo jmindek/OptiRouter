@@ -53,7 +53,7 @@ class RoutingDecision:
 
 
 def _format_weights_instruction(weights: dict[str, float]) -> str:
-    """Format user evaluation weights into clear decision guidelines for Jev."""
+    """Format user evaluation weights into clear guidelines for the decision model."""
     active = {k: v for k, v in weights.items() if v > 0.0}
     if not active:
         return ""
@@ -382,10 +382,12 @@ def _parse_decision(data: dict) -> RoutingDecision:
         )
         return RoutingDecision(None, confidence, "low_confidence")
 
-    # The resolved version is reported back in ``model``; log it for attribution.
-    resolved = data.get("model")
+    # The resolved decision-model version is reported back in ``model``; log it
+    # for diagnostics only (attribution should use ``choice``, the serving model).
+    decision_model = data.get("model")
     logger.info(
-        f"Decision model selected: {choice} (confidence {confidence:.2f}, resolved {resolved})"
+        f"Decision model selected: {choice} "
+        f"(confidence {confidence:.2f}, decision_model {decision_model})"
     )
     return RoutingDecision(choice, confidence, "ok")
 
