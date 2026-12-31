@@ -1,8 +1,11 @@
 import asyncio
 import logging
+import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -10,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
 from src.config import settings
+from src.decision_providers import _normalize_openai_base, get_provider
 from src.handoff import handle_model_handoff, model_in_inventory
 from src.inventory import fetch_discounted_models, load_cache, save_cache
 from src.models import ChatCompletionRequest
@@ -46,11 +50,136 @@ def _parse_cron(expr: str) -> dict:
     return dict(zip(["minute", "hour", "day", "month", "day_of_week"], parts))
 
 
+async def _check_local_server(
+    url: str, *, accept_any_non_5xx: bool = False, timeout: float = 5.0
+) -> bool:
+    """Return True if a local decision server responds as expected."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.get(url)
+            if accept_any_non_5xx:
+                return resp.status_code < 500
+            return resp.status_code == 200
+    except Exception:
+        return False
+
+
+async def _wait_for_server(url: str, timeout: float = 60.0) -> None:
+    """Wait until the local server responds with HTTP 200 or raise on timeout."""
+    start = time.time()
+    while time.time() - start < timeout:
+        if await _check_local_server(url):
+            logger.info(f"Local decision server ready at {url}")
+            return
+        await asyncio.sleep(1)
+    raise RuntimeError(f"Server at {url} did not become ready within {timeout}s")
+
+
+async def _start_local_inference_server() -> subprocess.Popen | None:
+    """Verify or start a local decision-model inference server if configured."""
+    provider = get_provider().name
+
+    if provider == "vllm":
+        base = _normalize_openai_base(settings.vllm_base)
+        models_url = f"{base}/v1/models"
+        if await _check_local_server(models_url):
+            logger.info(f"vLLM server is available at {base}")
+            return None
+
+        if not settings.vllm_autostart:
+            logger.warning(
+                f"vLLM server not reachable at {base} "
+                "(set ROUTER_VLLM_AUTOSTART=true to launch automatically)"
+            )
+            return None
+
+        parsed = urlparse(base)
+        host = parsed.hostname or "127.0.0.1"
+        port = str(parsed.port or 8000)
+        model = settings.vllm_model or settings.model
+        logger.info(f"Starting vLLM server for model {model} on {host}:{port}")
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "vllm.entrypoints.openai.api_server",
+                "--host",
+                host,
+                "--port",
+                port,
+                "--model",
+                model,
+                "--max-model-len",
+                "8192",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            await _wait_for_server(models_url, timeout=60.0)
+        except Exception:
+            _stop_local_inference_server(proc)
+            raise
+        return proc
+
+    if provider == "ollama":
+        base = settings.ollama_base.rstrip("/")
+        if await _check_local_server(f"{base}/api/tags"):
+            logger.info(f"Ollama is available at {base}")
+        else:
+            logger.warning(f"Ollama not reachable at {base}")
+        return None
+
+    if provider == "omlx":
+        base = _normalize_openai_base(settings.omlx_base)
+        if await _check_local_server(f"{base}/v1/models"):
+            logger.info(f"oMLX server is available at {base}")
+        else:
+            logger.warning(f"oMLX server not reachable at {base}")
+        return None
+
+    if provider == "openai_compat":
+        base = _normalize_openai_base(settings.api_base)
+        if await _check_local_server(f"{base}/v1/models"):
+            logger.info(f"OpenAI-compatible decision server is available at {base}")
+        else:
+            logger.warning(f"OpenAI-compatible decision server not reachable at {base}")
+        return None
+
+    if provider == "systemone":
+        base = settings.systemone_base.rstrip("/")
+        # /v1/systemone is POST-only, so a 405 still proves the server is up.
+        if await _check_local_server(f"{base}/v1/systemone", accept_any_non_5xx=True):
+            logger.info(f"SystemOne server is available at {base}")
+        else:
+            logger.warning(f"SystemOne server not reachable at {base}")
+        return None
+
+    return None
+
+
+def _stop_local_inference_server(proc: subprocess.Popen | None) -> None:
+    """Terminate a managed local inference subprocess if one was started."""
+    if proc is None:
+        return
+    logger.info("Stopping local inference server...")
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_telemetry()
     logger.info("Starting OptiRouter...")
     await refresh_inventory()
+
+    local_proc = await _start_local_inference_server()
+    if local_proc is not None:
+        app.state.local_server = local_proc
 
     scheduler = AsyncIOScheduler()
     scheduler.add_job(
@@ -62,8 +191,11 @@ async def lifespan(app: FastAPI):
     )
     scheduler.start()
     app.state.scheduler = scheduler
-    yield
-    scheduler.shutdown()
+    try:
+        yield
+    finally:
+        scheduler.shutdown()
+        _stop_local_inference_server(local_proc)
 
 
 async def refresh_inventory():
@@ -367,6 +499,7 @@ async def health():
     models = load_cache()
     return {
         "status": "ok",
+        "decision_provider": get_provider().name,
         "cache": cache_info,
         "cached_models": len(models),
     }
